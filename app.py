@@ -5,6 +5,7 @@ GET  /reports/{id}       -> the report record (JSON, never the bytes)
 GET  /reports/{id}/file  -> the PDF itself, served from disk
 Run:  python seed.py  &&  uvicorn app:app --port 8000
 """
+import threading
 from datetime import date, datetime
 from typing import Optional
 from pathlib import Path
@@ -16,6 +17,9 @@ from report import render_pdf
 from seed import connect
 
 REPORTS_DIR = Path(__file__).parent / "reports"
+
+# One generation at a time: a double-click that arrives mid-render waits, then reuses the same report.
+GENERATE_LOCK = threading.Lock()
 
 app = FastAPI(title="Bookstore PDF reports", version="1.0")
 
@@ -34,6 +38,11 @@ def create_report(body: Optional[dict] = Body(default=None)):
     """Idempotent per day: a second request today returns today's report (200) instead of a new file.
     Send {"force": true} to generate a fresh one anyway."""
     force = bool((body or {}).get("force"))
+    with GENERATE_LOCK:
+        return _create_report(force)
+
+
+def _create_report(force: bool):
     with connect() as conn:
         if not force:
             existing = conn.execute(
