@@ -5,10 +5,11 @@ GET  /reports/{id}       -> the report record (JSON, never the bytes)
 GET  /reports/{id}/file  -> the PDF itself, served from disk
 Run:  python seed.py  &&  uvicorn app:app --port 8000
 """
-from datetime import datetime
+from datetime import date, datetime
+from typing import Optional
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import Body, FastAPI
 from fastapi.responses import FileResponse, JSONResponse
 
 from report import render_pdf
@@ -29,8 +30,18 @@ def health():
 
 
 @app.post("/reports", status_code=201)
-def create_report():
+def create_report(body: Optional[dict] = Body(default=None)):
+    """Idempotent per day: a second request today returns today's report (200) instead of a new file.
+    Send {"force": true} to generate a fresh one anyway."""
+    force = bool((body or {}).get("force"))
     with connect() as conn:
+        if not force:
+            existing = conn.execute(
+                "SELECT * FROM reports WHERE path != '' AND created_at LIKE ? ORDER BY id DESC LIMIT 1",
+                (f"{date.today().isoformat()}%",),
+            ).fetchone()
+            if existing:
+                return JSONResponse(status_code=200, content={"id": existing["id"], "file": f"/reports/{existing['id']}/file", "reused": True})
         cur = conn.execute("INSERT INTO reports (path, created_at) VALUES ('', ?)", (datetime.now().isoformat(timespec="seconds"),))
         report_id = cur.lastrowid
     path = REPORTS_DIR / f"{report_id}.pdf"
